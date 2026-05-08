@@ -660,11 +660,29 @@ function showLoading(step) {
 }
 
 async function fetchOgp(url) {
-  const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`;
-  const res = await fetch(proxyUrl, { signal: AbortSignal.timeout(10000) });
-  if (!res.ok) throw new Error('proxy failed');
-  const data = await res.json();
-  const html = data.contents || '';
+  const proxies = [
+    u => `https://api.allorigins.win/get?url=${encodeURIComponent(u)}`,
+    u => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
+    u => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}`,
+  ];
+
+  let html = '';
+  for (const makeUrl of proxies) {
+    try {
+      const res = await fetch(makeUrl(url), { signal: AbortSignal.timeout(12000) });
+      if (!res.ok) continue;
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('json')) {
+        const data = await res.json();
+        html = data.contents || data.body || '';
+      } else {
+        html = await res.text();
+      }
+      if (html && html.length > 100) break;
+    } catch(e) { continue; }
+  }
+
+  if (!html) throw new Error('all proxies failed');
 
   function getMeta(prop) {
     const patterns = [
@@ -743,13 +761,12 @@ async function fetchProductInfo(url) {
   let ogpData = null;
   try { ogpData = await fetchOgp(url); } catch(e) {}
 
-  if (!ogpData || (!ogpData.name && !ogpData.price && ogpData.images.length === 0)) {
-    throw new Error('OGP取得失敗');
-  }
-
   updateLoadingStep('AIが情報を整形しています...');
 
-  const prompt = `以下はウェブページから取得した商品情報の生データです。JSONのみで返してください。前置き・説明・マークダウン不要。
+  const hasOgp = ogpData && (ogpData.name || ogpData.price || ogpData.images?.length > 0);
+
+  const prompt = hasOgp
+    ? `以下はウェブページから取得した商品情報の生データです。JSONのみで返してください。前置き・説明・マークダウン不要。
 
 生データ:
 - タイトル: ${ogpData.name || ''}
@@ -763,6 +780,15 @@ async function fetchProductInfo(url) {
   "name": "商品名（不要な記号・サイト名・バリエーション情報を除いた簡潔な名前）",
   "brand": "ブランド名（例: Cartier、Apple、ZARA、無印良品。不明なら空文字）",
   "price": "価格（半角数字のみ。例: 39800。不明なら空文字）",
+  "category": "カテゴリ（ファッション/ジュエリー/バッグ/シューズ/時計/コスメ・香水/ガジェット/家電/インテリア/アート/本/食品・グルメ/スポーツ/その他から1つ）"
+}`
+    : `以下のショッピングURLから商品情報を推測してJSONのみで返してください。前置き・説明・マークダウン不要。
+URL: ${url}
+
+{
+  "name": "商品名",
+  "brand": "ブランド名（不明なら空文字）",
+  "price": "価格（半角数字のみ。不明なら空文字）",
   "category": "カテゴリ（ファッション/ジュエリー/バッグ/シューズ/時計/コスメ・香水/ガジェット/家電/インテリア/アート/本/食品・グルメ/スポーツ/その他から1つ）"
 }`;
 
